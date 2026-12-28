@@ -12,7 +12,7 @@ const FPS = 30;
 const COUNTDOWN = 10; // ثواني المؤقت
 const REVEAL = 3; // ثواني عرض الإجابة الصحيحة
 const TOTAL = COUNTDOWN + REVEAL;
-const OUTPUT = "quiz_output.mp4";
+const RELEASE_TAG = "videos"; // مكان الحفظ الدائم في GitHub Releases
 const TMP_DIR = path.join(__dirname, "tmp");
 
 // ---------- الألوان ----------
@@ -541,28 +541,33 @@ function buildVideo(basePng, answerPng, outPath) {
   execFileSync("ffmpeg", args, { stdio: "inherit" });
 }
 
-// ---------- البرنامج الرئيسي ----------
-async function main() {
-  console.log("Connecting to Google Sheets...");
-  const sheet = await loadSheet();
-  const rows = await sheet.getRows();
+// ---------- الحفظ الدائم في GitHub Releases ----------
+function gh(args) {
+  return execFileSync("gh", args, { encoding: "utf8" }).trim();
+}
 
-  const row = rows.find(isPending);
-  if (!row) {
-    console.log("No pending questions found. Nothing to do.");
-    return;
+function ensureRelease() {
+  try {
+    gh(["release", "view", RELEASE_TAG]);
+  } catch (e) {
+    gh(["release", "create", RELEASE_TAG, "--title", "Quiz Videos", "--notes", "All quiz videos"]);
   }
+}
 
+function uploadVideo(file) {
+  // --clobber: إعادة توليد نفس السؤال تستبدل ملفه ولا تنشئ نسخة ثانية
+  gh(["release", "upload", RELEASE_TAG, file, "--clobber"]);
+  const repo = process.env.GITHUB_REPOSITORY;
+  return `https://github.com/${repo}/releases/download/${RELEASE_TAG}/${path.basename(file)}`;
+}
+
+// ---------- البرنامج الرئيسي ----------
+async function makeVideo(row, bgImage) {
   const question = String(row.get("Question") || "").trim();
-  const options = [
-    String(row.get("OptionA") || "").trim(),
-    String(row.get("OptionB") || "").trim(),
-    String(row.get("OptionC") || "").trim(),
-    String(row.get("OptionD") || "").trim(),
-  ];
-  const correctLetter = String(row.get("CorrectAnswer") || "")
-    .trim()
-    .toUpperCase();
+  const options = ["OptionA", "OptionB", "OptionC", "OptionD"].map((k) =>
+    String(row.get(k) || "").trim()
+  );
+  const correctLetter = String(row.get("CorrectAnswer") || "").trim().toUpperCase();
   const correctIndex = ["A", "B", "C", "D"].indexOf(correctLetter);
 
   if (!question || options.some((o) => !o) || correctIndex === -1) {
@@ -573,22 +578,57 @@ async function main() {
 
   console.log(`Generating video for row ${row.rowNumber}: ${question}`);
 
-  fs.mkdirSync(TMP_DIR, { recursive: true });
-  const bgImage = await loadBackgroundImage();
-
   const basePng = path.join(TMP_DIR, "base.png");
   const answerPng = path.join(TMP_DIR, "answer.png");
   fs.writeFileSync(basePng, drawFrame(question, options, correctIndex, false, bgImage));
   fs.writeFileSync(answerPng, drawFrame(question, options, correctIndex, true, bgImage));
-  writeRingFrames();
 
-  buildVideo(basePng, answerPng, path.join(__dirname, OUTPUT));
+  // اسم الملف = رقم السطر في الشيت
+  const outPath = path.join(__dirname, `quiz_row_${String(row.rowNumber).padStart(4, "0")}.mp4`);
+  buildVideo(basePng, answerPng, outPath);
 
-  // تحديث الحالة بعد نجاح التوليد فقط
+  const link = uploadVideo(outPath);
+
+  // لا نكتب Done إلا بعد حفظ الفيديو فعلاً
   row.set("Status", "Done");
+  row.set("VideoLink", link);
+  row.set("VideoDate", new Date().toISOString().slice(0, 10));
   await row.save();
 
-  console.log(`Done. Video saved as ${OUTPUT} and row ${row.rowNumber} marked as Done.`);
+  console.log(`Done. Row ${row.rowNumber} -> ${link}`);
+}
+
+async function main() {
+  console.log("Connecting to Google Sheets...");
+  const sheet = await loadSheet();
+  const rows = await sheet.getRows();
+
+  for (const name of ["Status", "VideoLink", "VideoDate"]) {
+    if (!sheet.headerValues.includes(name)) {
+      throw new Error(`Missing column "${name}" in the first row of the sheet.`);
+    }
+  }
+
+  const wantedRow = Number(process.env.ROW || 0);
+  const count = Number(process.env.COUNT || 1);
+  const selected = wantedRow
+    ? rows.filter((r) => r.rowNumber === wantedRow)
+    : rows.filter(isPending).slice(0, count);
+
+  if (selected.length === 0) {
+    if (wantedRow) throw new Error(`Row ${wantedRow} not found.`);
+    console.log("No pending questions found. Nothing to do.");
+    return;
+  }
+
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  const bgImage = await loadBackgroundImage();
+  writeRingFrames();
+  ensureRelease();
+
+  for (const row of selected) {
+    await makeVideo(row, bgImage);
+  }
 }
 
 main().catch((err) => {
