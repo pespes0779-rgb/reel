@@ -2,13 +2,27 @@ name: Generate Quiz Video
 
 on:
   workflow_dispatch:
+    inputs:
+      count:
+        description: "عدد الفيديوهات الجديدة"
+        default: "1"
+      row:
+        description: "لإعادة توليد سؤال معين: رقم السطر في الشيت (اتركه فارغاً عادةً)"
+        default: ""
   schedule:
-    - cron: "0 */6 * * *"
+    - cron: "0 6 * * *" # مرة واحدة يومياً (07:00 بتوقيت الجزائر)
+
+permissions:
+  contents: write
+
+concurrency:
+  group: quiz-video
+  cancel-in-progress: false
 
 jobs:
   generate:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -30,16 +44,11 @@ jobs:
       - name: Install npm packages
         run: npm install
 
-      - name: Generate video
+      - name: Generate and save videos
         env:
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          GH_TOKEN: ${{ github.token }}
+          COUNT: ${{ inputs.count || '1' }}
+          ROW: ${{ inputs.row }}
         run: node index.js
-
-      - name: Upload video
-        if: hashFiles('quiz_output.mp4') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: quiz-video-${{ github.run_number }}
-          path: quiz_output.mp4
-          retention-days: 14
